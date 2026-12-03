@@ -73,6 +73,8 @@ public class OfferService {
             result.setConfirmDeadline(phaseService.confirmDeadline(result.getRoundNo(), fallbackHours));
             result.setConfirmStatus(0);
             result.setConfirmTime(null);
+            // 由递补改成拟录取：顺位清空，避免页面同时显示「拟录取」和「递补第 N 位」
+            result.setReserveRank(null);
             notifyOffer(result);
         } else if (offerStatus == 2) {
             result.setReserveRank(nextReserveRank(result.getTutorId(), result.getRoundNo()));
@@ -91,10 +93,27 @@ public class OfferService {
         }
         result.setVersion((result.getVersion() == null ? 0 : result.getVersion()) + 1);
         resultMapper.updateById(result);
+        syncNullableColumns(result);
 
         if (previous == 1 && offerStatus != 1) {
             promoteReserve(result.getTutorId(), result.getRoundNo());
         }
+    }
+
+    /**
+     * 显式回写「可能为 null」的三列。
+     *
+     * <p>MyBatis-Plus 的 {@code updateById} 默认跳过 null 字段，撤回拟录取 / 递补转正时
+     * 把 {@code reserve_rank}、{@code offer_time}、{@code confirm_deadline} 置空并不会生效，
+     * 结果就是学生端一边显示「拟录取」，一边还挂着「递补顺位 第 1 位」——
+     * 各端口径对不上的一个隐蔽来源。</p>
+     */
+    private void syncNullableColumns(InterviewResult result) {
+        jdbc.update("""
+                UPDATE interview_results
+                   SET reserve_rank = ?, offer_time = ?, confirm_deadline = ?
+                 WHERE id = ?
+                """, result.getReserveRank(), result.getOfferTime(), result.getConfirmDeadline(), result.getId());
     }
 
     /** 学生确认 Offer。一轮只能确认一个，其余 Offer 自动失效并释放名额。 */
@@ -268,6 +287,7 @@ public class OfferService {
             }
             reserve.setVersion(reserve.getVersion() + 1);
             resultMapper.updateById(reserve);
+            syncNullableColumns(reserve);
             if (!canConfirm) {
                 markApplicationMatched(reserve);
             }
