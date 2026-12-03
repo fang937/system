@@ -219,14 +219,49 @@ public class AiService {
         return envelope("INTERVIEW_TIPS", data, Map.of("studentId", studentId), studentId, null, null);
     }
 
+    /**
+     * AI 实训室推荐（含与每位导师的匹配度）。
+     *
+     * <p>匹配度必须建立在学生上传的简历之上：只看档案里的技能标签，
+     * 没上传简历的学生也能拿到「匹配度 85」这类分数，等于凭空给出契合评分。</p>
+     *
+     * <p>因此这里与导师端 AI 初评同一口径：先校验简历已上传。正文能解析出来就一并喂给模型，
+     * 解析不出（扫描件、未配 OCR）时仍按简历文件 + 档案技能标签评估——此时至少学生确实交了简历，
+     * 属于「有简历但没文本层」，与「压根没上传」是两回事。</p>
+     */
     public Map<String, Object> recommendations() {
         Long studentId = UserContext.get().id();
+        Map<String, Object> resume = resumeMeta(studentId);
+        if (!Boolean.TRUE.equals(resume.get("uploaded"))) {
+            throw new BizException(400, "请先上传简历，再让 AI 评估你与导师的匹配度");
+        }
         Map<String, Object> input = new LinkedHashMap<>();
         input.put("student", studentProfile(studentId));
+        input.put("resume", resumeForMatch(studentId, resume));
         input.put("tutors", allTutors());
         input.put("rubric", rubric());
         Map<String, Object> data = gateway.recommend(input);
+        data.put("resumeUsed", true);
         return envelope("RECOMMEND", data, Map.of("studentId", studentId), studentId, null, null);
+    }
+
+    /** 匹配度用的简历摘要：有正文就带上，解析不出正文不阻断，但要把实际情况告诉前端。 */
+    private Map<String, Object> resumeForMatch(Long studentId, Map<String, Object> resume) {
+        Map<String, Object> brief = new LinkedHashMap<>(resume);
+        try {
+            ResumeTextService.Extract extract = resumeTextService.extract(studentId);
+            brief.put("used", extract.hasText());
+            brief.put("engine", extract.engine());
+            brief.put("chars", extract.chars());
+            brief.put("text", extract.hasText() ? truncate(extract.text(), 4000) : null);
+            brief.put("tags", resumeTagService.tags(extract.text()).stream()
+                    .map(t -> String.valueOf(t.get("name"))).toList());
+        } catch (Exception e) {
+            log.warn("匹配度读取简历正文失败（按文件信息继续）：{}", e.getMessage());
+            brief.put("used", false);
+            brief.put("text", null);
+        }
+        return brief;
     }
 
     /** 学生考察期可咨询的导师分身列表。 */

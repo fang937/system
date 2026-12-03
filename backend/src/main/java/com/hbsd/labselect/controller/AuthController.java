@@ -2,6 +2,7 @@ package com.hbsd.labselect.controller;
 
 import com.hbsd.labselect.common.R;
 import com.hbsd.labselect.dto.LoginReq;
+import com.hbsd.labselect.dto.PasswordChangeReq;
 import com.hbsd.labselect.service.AuthService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -35,5 +36,11 @@ public class AuthController {
     public R<Void> logout() {
         // 无状态 JWT：前端清除 Token 即可
         return R.ok();
+    }
+
+    /** 修改密码：三端共用，需登录；新密码不得与原密码相同，且须满足强度要求。 */
+    @PostMapping("/password")
+    public R<Map<String, Object>> changePassword(@Valid @RequestBody PasswordChangeReq req) {
+        return R.ok(authService.changePassword(req));
     }
 }

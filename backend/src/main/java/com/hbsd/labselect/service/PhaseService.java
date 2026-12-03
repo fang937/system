@@ -222,6 +222,23 @@ public class PhaseService {
                 .orElseGet(() -> LocalDateTime.now().plusHours(fallbackHours));
     }
 
+    /**
+     * 确认阶段已经结束的轮次（升序）。
+     *
+     * <p>用于递补兜底：某轮的确认窗口一旦关闭，该轮的拟录取/递补就成了定局，
+     * 空名额不能再留给一个永远不会被点开的确认按钮。</p>
+     */
+    public List<Integer> closedConfirmRounds() {
+        LocalDateTime now = LocalDateTime.now();
+        return list().stream()
+                .filter(p -> CONFIRM.equals(p.getCode()) && p.getRoundNo() != null)
+                .filter(p -> !now.isBefore(p.getEndAt()))
+                .map(SelectionPhase::getRoundNo)
+                .distinct()
+                .sorted()
+                .toList();
+    }
+
     public Map<String, Object> phaseMap(SelectionPhase p) {
         if (p == null) {
             return null;

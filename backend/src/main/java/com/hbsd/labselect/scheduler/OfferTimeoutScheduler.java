@@ -10,7 +10,9 @@ import org.springframework.stereotype.Component;
 /**
  * 阶段 5 的自动化：
  *   1. 每 30 秒扫描到期未确认的 Offer，超时视为放弃并顺延递补；
- *   2. 确认阶段内，对"只收到 1 个 Offer"的学生执行自动确认。
+ *   2. 确认阶段内，对"只收到 1 个 Offer"的学生执行自动确认；
+ *   3. 已结束轮次的递补兜底：空名额不再悬空，按顺位转正，避免学生端显示「递补」、
+ *      管理员端却显示「未录取」。
  */
 @Slf4j
 @Component
@@ -32,6 +34,10 @@ public class OfferTimeoutScheduler {
                 if (auto > 0) {
                     log.info("阶段5：{} 名学生仅收到 1 个 Offer，已自动确认", auto);
                 }
+            }
+            int promoted = offerService.reconcileClosedRounds();
+            if (promoted > 0) {
+                log.info("递补兜底：{} 名学生由递补转为录取，空名额已落实", promoted);
             }
         } catch (Exception e) {
             log.warn("Offer 定时任务执行失败: {}", e.getMessage());

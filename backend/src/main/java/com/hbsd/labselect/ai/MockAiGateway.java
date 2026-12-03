@@ -112,8 +112,22 @@ public class MockAiGateway implements AiGateway {
     @Override
     public Map<String, Object> recommend(Map<String, Object> input) {
         Map<String, Object> student = map(input.get("student"));
+        Map<String, Object> resume = map(input.get("resume"));
         List<Map<String, Object>> tutors = list(input.get("tutors"));
-        List<String> skills = splitTags(str(student, "skillTags"));
+        // 技能来源：档案标签 + 简历抽取出的标签（去重）。匹配度以简历为主，
+        // 只有在没有简历文本层时才退回档案标签。
+        List<String> skills = new ArrayList<>();
+        for (String skill : splitTags(str(student, "skillTags"))) {
+            if (!skills.contains(skill)) {
+                skills.add(skill);
+            }
+        }
+        for (Object tag : list(resume.get("tags"))) {
+            String name = tag == null ? "" : String.valueOf(tag).trim();
+            if (!name.isEmpty() && !skills.contains(name)) {
+                skills.add(name);
+            }
+        }
         double gpa = num(student, "gpa", 0);
 
         List<Map<String, Object>> items = new ArrayList<>();

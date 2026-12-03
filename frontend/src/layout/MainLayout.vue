@@ -140,7 +140,8 @@
             <el-dropdown-menu>
               <el-dropdown-item disabled>账号：{{ store.user?.username }}</el-dropdown-item>
               <el-dropdown-item disabled>身份：{{ store.user?.roleLabel }}</el-dropdown-item>
-              <el-dropdown-item command="notifications" divided>消息通知</el-dropdown-item>
+              <el-dropdown-item command="password" divided>修改密码</el-dropdown-item>
+              <el-dropdown-item command="notifications">消息通知</el-dropdown-item>
               <el-dropdown-item command="logout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -157,6 +158,9 @@
         </div>
       </main>
     </div>
+
+    <!-- 三端共用：学生 / 导师 / 管理员都从这里修改自己的登录密码 -->
+    <ChangePasswordDialog ref="passwordDialog" />
   </div>
 </template>
 
@@ -165,6 +169,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { WarningFilled } from '@element-plus/icons-vue'
 import { api } from '../api/index.js'
+import ChangePasswordDialog from '../components/ChangePasswordDialog.vue'
 import { useUserStore } from '../stores/user.js'
 import { countdown, countdownClock, isUrgent, phaseLabel, TAIL_PHASE_CODES } from '../utils/labels.js'
 
@@ -242,6 +247,7 @@ const visibleMenus = computed(() =>
 const notices = ref([])
 const unread = computed(() => notices.value.filter((n) => !n.isRead).length)
 const now = ref(Date.now())
+const passwordDialog = ref(null)
 let timer = null
 let poller = null
 
@@ -339,6 +345,9 @@ function onCommand(command) {
   }
   if (command === 'notifications') {
     router.push('/notifications')
+  }
+  if (command === 'password') {
+    passwordDialog.value?.open()
   }
 }
 

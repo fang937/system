@@ -20,7 +20,7 @@
       <div class="stat">
         <div class="label">双选录取</div>
         <div class="value mono">{{ directCount }}</div>
-        <div class="hint">正常双选确认</div>
+        <div class="hint">正常双选确认 · 含递补 {{ promotedCount }} 人</div>
       </div>
       <div class="stat">
         <div class="label">调剂录取</div>
@@ -54,9 +54,7 @@
         </el-table-column>
         <el-table-column label="录取方式" width="130" align="center">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.adjustType ? 'warning' : 'success'" effect="plain">
-              {{ adjustTypeMap[row.adjustType] || '双选录取' }}
-            </el-tag>
+            <el-tag size="small" :type="admitType(row).type" effect="plain">{{ admitType(row).label }}</el-tag>
           </template>
         </el-table-column>
         <template #empty>
@@ -80,6 +78,14 @@ const rows = ref([])
 
 const adjustedCount = computed(() => rows.value.filter((row) => row.adjustType).length)
 const directCount = computed(() => rows.value.length - adjustedCount.value)
+const promotedCount = computed(() => rows.value.filter((row) => !row.adjustType && Number(row.promoted) === 1).length)
+
+/** 录取方式：调剂优先，其次由递补顺延而来的「递补录取」，其余为双选录取 */
+function admitType(row) {
+  if (row.adjustType) return { label: adjustTypeMap[row.adjustType] || '调剂录取', type: 'warning' }
+  if (Number(row.promoted) === 1) return { label: '递补录取', type: 'warning' }
+  return { label: '双选录取', type: 'success' }
+}
 
 async function load() {
   loading.value = true

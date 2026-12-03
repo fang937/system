@@ -41,17 +41,29 @@
         <div class="ai-mark">AI</div>
         <div>
           <div class="ai-title">AI 实训室推荐</div>
-          <div class="ai-meta">按技能标签与方向匹配度排序</div>
+          <div class="ai-meta">按简历与方向匹配度排序</div>
         </div>
         <span v-if="aiEngine" class="ai-badge">{{ aiEngine }}</span>
         <div class="spacer" />
-        <el-button size="small" :loading="aiLoading" @click="runRecommend">
+        <el-button v-if="resumeUploaded" size="small" :loading="aiLoading" @click="runRecommend">
           {{ recommend ? '重新分析' : '开始分析' }}
         </el-button>
       </div>
 
-      <p v-if="!recommend && !aiLoading" class="ai-desc">
-        用你的技能标签匹配各实训室方向，给出「冲一冲 / 稳妥 / 保底」的志愿顺序建议。结果仅供参考，最终以双选流程为准。
+      <!-- 没上传简历就不给匹配度：契合评分必须以简历为依据，不能只凭档案标签凭空打分 -->
+      <div v-if="resumeUploaded === false" class="ai-gate">
+        <el-icon class="ai-gate-icon"><Lock /></el-icon>
+        <div class="ai-gate-text">
+          <div class="ai-gate-title">尚未上传简历，暂不提供契合度评分</div>
+          <div class="tiny">
+            AI 需要读取简历中的项目经历与技能才能评估你与导师的匹配度，仅有档案信息时给出的分数没有参考价值。
+          </div>
+        </div>
+        <el-button type="primary" size="small" @click="router.push('/student/resume')">去上传简历</el-button>
+      </div>
+
+      <p v-else-if="!recommend && !aiLoading" class="ai-desc">
+        用你的简历与技能标签匹配各实训室方向，给出「冲一冲 / 稳妥 / 保底」的志愿顺序建议。结果仅供参考，最终以双选流程为准。
       </p>
 
       <div v-if="aiLoading" class="ai-loading">
@@ -282,6 +294,8 @@ const recommend = ref(null)
 const aiLoading = ref(false)
 const aiEngine = ref('')
 const aiError = ref(null)
+/** null = 还没查到；false = 未上传简历（此时不给匹配度） */
+const resumeUploaded = ref(null)
 const avatarOpen = ref(false)
 const avatarTutor = ref(null)
 /** 导师分身设定（管理员在 /api/ai/personas 维护）：有则用后端文案，无则退回前端默认 */
@@ -343,6 +357,11 @@ function engineLabel(res) {
 }
 
 async function runRecommend() {
+  // 双保险：按钮已按简历状态隐藏，这里仍拦一次，避免旧页面缓存绕过
+  if (resumeUploaded.value === false) {
+    aiError.value = { message: '请先上传简历，再让 AI 评估你与导师的匹配度', quota: false }
+    return
+  }
   aiLoading.value = true
   aiError.value = null
   try {
@@ -354,6 +373,18 @@ async function runRecommend() {
     aiError.value = { message: error.message, quota: error.code === 429 }
   } finally {
     aiLoading.value = false
+  }
+}
+
+/** 简历状态决定「AI 推荐」是否可用：未上传时连评分入口都不出现 */
+async function loadResumeState() {
+  if (!store.isStudent) return
+  try {
+    const resume = await api.studentResume()
+    resumeUploaded.value = Boolean(resume?.uploaded)
+  } catch {
+    // 查询失败按「未上传」处理：宁可少给分，也不要在没有简历时凭档案猜契合度
+    resumeUploaded.value = false
   }
 }
 
@@ -418,6 +449,7 @@ onMounted(async () => {
   }
   // 分身设定单独拉取：失败只影响问候语文案，不该拖慢导师列表
   loadAvatarPersonas()
+  loadResumeState()
 })
 
 async function loadAvatarPersonas() {

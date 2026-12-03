@@ -11,7 +11,9 @@ import com.hbsd.labselect.mapper.InterviewResultMapper;
 import com.hbsd.labselect.mapper.TutorMapper;
 import com.hbsd.labselect.mapper.UserMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,6 +27,7 @@ import java.util.List;
  * 名额并发控制一律通过 tutors 表的条件 UPDATE 完成（remaining_quota > 0 才成功），
  * 不做"先查余额再更新"，避免超卖。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class OfferService {
@@ -35,6 +38,7 @@ public class OfferService {
     private final ApplicationMapper applicationMapper;
     private final PhaseService phaseService;
     private final NotifyService notifyService;
+    private final JdbcTemplate jdbc;
 
     @Value("${app.offer.default-confirm-hours:12}")
     private int fallbackHours;
@@ -74,10 +78,12 @@ public class OfferService {
             result.setReserveRank(nextReserveRank(result.getTutorId(), result.getRoundNo()));
             result.setConfirmStatus(0);
             result.setOfferTime(null);
+            result.setPromoted(0);
         } else {
             result.setReserveRank(null);
             result.setConfirmStatus(0);
             result.setOfferTime(null);
+            result.setPromoted(0);
         }
         result.setOfferStatus(offerStatus);
         if (remark != null && !remark.isBlank()) {
@@ -224,7 +230,7 @@ public class OfferService {
 
     /** 名额释放后，把该导师顺位最靠前的递补学生转为拟录取。 */
     @Transactional
-    public void promoteReserve(Long tutorId, Integer roundNo) {
+    public boolean promoteReserve(Long tutorId, Integer roundNo) {
         List<InterviewResult> reserves = resultMapper.selectList(new QueryWrapper<InterviewResult>()
                 .eq("tutor_id", tutorId)
                 .eq("round_no", roundNo)
@@ -240,7 +246,7 @@ public class OfferService {
             }
             int rows = tutorMapper.takeQuota(tutorId);
             if (rows != 1) {
-                return;
+                return false;
             }
             LocalDateTime now = LocalDateTime.now();
             LocalDateTime deadline = phaseService.confirmDeadline(roundNo, fallbackHours);
@@ -248,6 +254,8 @@ public class OfferService {
             reserve.setOfferStatus(1);
             reserve.setReserveRank(null);
             reserve.setOfferTime(now);
+            // 递补顺延而来：录取名单据此标注「递补录取」
+            reserve.setPromoted(1);
             if (canConfirm) {
                 reserve.setConfirmStatus(0);
                 reserve.setConfirmDeadline(deadline);
@@ -268,8 +276,45 @@ public class OfferService {
                             ? "你已由递补顺延为拟录取，请在确认阶段内完成确认，逾期视为放弃。"
                             : "你已由递补顺延为拟录取；本轮确认阶段已结束，系统已自动确认录取。",
                     "OFFER", reserve.getId());
-            return;
+            return true;
         }
+        return false;
+    }
+
+    /**
+     * 已结束轮次的递补兜底。
+     *
+     * <p>递补只在「名额被占满」时才有意义。但原来的实现里，递补转拟录取只由「名额释放」
+     * 触发：导师在名额还空着的时候把学生标成递补，或者本轮确认窗口结束后仍有空名额，
+     * 这些递补就会一直悬着——学生端显示「递补」，管理员端因为
+     * {@code applications.final_tutor_id} 为空而显示「未录取」，名单里也查不到他，
+     * 并且该生还会被「仍持有递补资格」拦在下一轮填报之外。</p>
+     *
+     * <p>这里按轮次收口：确认阶段已经结束的轮次，只要导师还有空名额，就按顺位把递补
+     * 转成拟录取（窗口已关，直接自动确认落定）。幂等，可重复执行。</p>
+     *
+     * @return 本轮实际转正的人数
+     */
+    @Transactional
+    public int reconcileClosedRounds() {
+        List<Integer> closedRounds = phaseService.closedConfirmRounds();
+        int promoted = 0;
+        for (Integer round : closedRounds) {
+            List<Long> tutorIds = jdbc.queryForList("""
+                    SELECT DISTINCT r.tutor_id FROM interview_results r
+                     WHERE r.round_no = ? AND r.offer_status = 2
+                    """, Long.class, round);
+            for (Long tutorId : tutorIds) {
+                // 一个导师可能积压多名递补：循环到名额用完或没有可转正的递补为止
+                while (promoteReserve(tutorId, round)) {
+                    promoted++;
+                }
+            }
+            if (!tutorIds.isEmpty()) {
+                log.info("第 {} 轮递补兜底：{} 位导师的递补名单已复核", round, tutorIds.size());
+            }
+        }
+        return promoted;
     }
 
     /**

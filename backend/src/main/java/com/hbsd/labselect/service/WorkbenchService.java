@@ -238,7 +238,7 @@ public class WorkbenchService {
         offerService.decide(result.getId(), offerStatus, tutorId, remark);
     }
 
-    /** 我发出的 Offer 及学生确认状态（含更早轮次已确认录取的学生）。 */
+    /** 我发出的 Offer 及学生确认状态（含更早轮次已确认 / 仍在途的递补与待确认 Offer）。 */
     public List<Map<String, Object>> myOffers(Integer roundNo) {
         Long tutorId = tutorId();
         int round = roundNo == null ? phaseService.currentRound() : roundNo;
@@ -248,12 +248,15 @@ public class WorkbenchService {
                        sp.major, sp.class_name AS className, sp.gpa,
                        r.score, r.offer_status AS offerStatus, r.reserve_rank AS reserveRank,
                        r.confirm_status AS confirmStatus, r.offer_time AS offerTime,
-                       r.confirm_deadline AS confirmDeadline, r.confirm_time AS confirmTime
+                       r.confirm_deadline AS confirmDeadline, r.confirm_time AS confirmTime,
+                       COALESCE(r.promoted, 0) AS promoted
                   FROM interview_results r
                   JOIN users u ON u.id = r.student_id
                   LEFT JOIN student_profiles sp ON sp.user_id = r.student_id
                  WHERE r.tutor_id = ?
-                   AND (r.round_no = ? OR (r.offer_status = 1 AND r.confirm_status = 1))
+                   AND (r.round_no = ?
+                        OR r.offer_status = 2
+                        OR (r.offer_status = 1 AND r.confirm_status IN (0, 1)))
                    AND r.offer_status IN (1, 2, 3)
                  ORDER BY r.round_no DESC, r.offer_status, r.reserve_rank, r.id
                 """, tutorId, round);
@@ -329,6 +332,13 @@ public class WorkbenchService {
         scheduleMapper.deleteById(id);
     }
 
+    /**
+     * 本室各导师的名额与处置进度。
+     *
+     * <p>「报考」按选中轮次统计；拟录取 / 已确认 / 递补按全流程累计——名额是跨轮占用
+     * 的全局资源，若只数当前轮，上一轮仍在途的递补会从进度里消失，
+     * 与导师端「我的录取」、学生端「我的 Offer」对不上。</p>
+     */
     public Map<String, Object> labProgress(Integer roundNo) {
         Long labId = labId();
         int round = roundNo == null ? phaseService.currentRound() : roundNo;
@@ -340,18 +350,19 @@ public class WorkbenchService {
                        (SELECT COUNT(*) FROM applications a WHERE a.round_no = ?
                           AND (a.tutor_1_id = t.id OR a.tutor_2_id = t.id OR a.tutor_3_id = t.id)) AS applicantCount,
                        (SELECT COUNT(*) FROM interview_results r
-                         WHERE r.tutor_id = t.id AND r.round_no = ? AND r.offer_status = 1) AS offerCount,
+                         WHERE r.tutor_id = t.id AND r.offer_status = 1
+                           AND r.confirm_status IN (0, 1)) AS offerCount,
                        (SELECT COUNT(*) FROM interview_results r
-                         WHERE r.tutor_id = t.id AND r.round_no = ? AND r.offer_status = 1
+                         WHERE r.tutor_id = t.id AND r.offer_status = 1
                            AND r.confirm_status = 1) AS confirmedCount,
                        (SELECT COUNT(*) FROM interview_results r
-                         WHERE r.tutor_id = t.id AND r.round_no = ? AND r.offer_status = 2) AS reserveCount,
+                         WHERE r.tutor_id = t.id AND r.offer_status = 2) AS reserveCount,
                        (SELECT COUNT(*) FROM interview_results r
                          WHERE r.tutor_id = t.id AND r.round_no = ? AND r.offer_status = 0) AS pendingCount
                   FROM tutors t JOIN users u ON u.id = t.user_id
                  WHERE t.lab_id = ? AND t.status = 1
                  ORDER BY t.id
-                """, round, round, round, round, round, labId);
+                """, round, round, labId);
         result.put("tutors", tutors);
         result.put("summary", labSummary(labId, round));
         return result;
@@ -364,18 +375,21 @@ public class WorkbenchService {
                        COALESCE(SUM(t.quota - t.remaining_quota), 0) AS lockedQuota,
                        COUNT(t.id)                         AS tutorCount,
                        (SELECT COUNT(*) FROM interview_results r JOIN tutors t2 ON t2.id = r.tutor_id
-                         WHERE t2.lab_id = ? AND r.round_no = ? AND r.offer_status = 1) AS offerCount,
+                         WHERE t2.lab_id = ? AND r.offer_status = 1 AND r.confirm_status IN (0, 1)) AS offerCount,
                        (SELECT COUNT(*) FROM interview_results r JOIN tutors t2 ON t2.id = r.tutor_id
-                         WHERE t2.lab_id = ? AND r.round_no = ? AND r.offer_status = 1 AND r.confirm_status = 1) AS confirmedCount
+                         WHERE t2.lab_id = ? AND r.offer_status = 1 AND r.confirm_status = 1) AS confirmedCount,
+                       (SELECT COUNT(*) FROM interview_results r JOIN tutors t2 ON t2.id = r.tutor_id
+                         WHERE t2.lab_id = ? AND r.offer_status = 2) AS reserveCount
                   FROM tutors t WHERE t.lab_id = ? AND t.status = 1
-                """, labId, round, labId, round, labId);
+                """, labId, labId, labId, labId);
     }
 
     /**
      * 本室学生去向（已发 Offer / 已确认 / 递补）。
      *
-     * <p>除了本轮的面试结果，还要带上「更早轮次已确认录取」的学生——
-     * 第 1 轮录取的学生在第 2/3 轮没有新的面试记录，只按本轮过滤会让室管以为人不见了。</p>
+     * <p>除了本轮的面试结果，还要带上「更早轮次已确认录取」与「更早轮次仍在途的递补 /
+     * 待确认拟录取」——第 1 轮录取的学生在第 2/3 轮没有新的面试记录，只按本轮过滤会让
+     * 室管以为人不见了；上一轮的递补同样还在等名额，也不能在本轮视图里消失。</p>
      */
     public List<Map<String, Object>> labStudents(Integer roundNo) {
         Long labId = labId();
@@ -385,7 +399,7 @@ public class WorkbenchService {
                        sp.major, sp.class_name AS className, sp.gpa,
                        tu.name AS tutorName, t.title, r.round_no AS roundNo,
                        r.score, r.offer_status AS offerStatus, r.confirm_status AS confirmStatus,
-                       r.reserve_rank AS reserveRank
+                       r.reserve_rank AS reserveRank, COALESCE(r.promoted, 0) AS promoted
                   FROM interview_results r
                   JOIN tutors t ON t.id = r.tutor_id
                   JOIN users tu ON tu.id = t.user_id
@@ -393,7 +407,8 @@ public class WorkbenchService {
                   LEFT JOIN student_profiles sp ON sp.user_id = r.student_id
                  WHERE t.lab_id = ?
                    AND ((r.round_no = ? AND r.offer_status IN (1, 2, 3))
-                        OR (r.offer_status = 1 AND r.confirm_status = 1))
+                        OR r.offer_status = 2
+                        OR (r.offer_status = 1 AND r.confirm_status IN (0, 1)))
                  ORDER BY r.round_no, r.offer_status, r.confirm_status, r.score DESC
                 """, labId, round);
     }

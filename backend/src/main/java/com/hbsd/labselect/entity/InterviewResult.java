@@ -30,6 +30,8 @@ public class InterviewResult {
     private LocalDateTime confirmTime;
     private Long interviewerId;
     private String interviewRemark;
+    /** 1 = 由递补顺延而来（用于录取名单标注「递补录取」），其余为 0 */
+    private Integer promoted;
     private Integer version;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

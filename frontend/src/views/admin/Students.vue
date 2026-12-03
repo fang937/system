@@ -35,8 +35,13 @@
         <div class="hint">含各轮与调剂</div>
       </div>
       <div class="stat">
+        <div class="label">待定</div>
+        <div class="value mono">{{ pendingCount }}</div>
+        <div class="hint">递补 / 待确认 Offer</div>
+      </div>
+      <div class="stat">
         <div class="label">未录取</div>
-        <div class="value mono">{{ rows.length - matched }}</div>
+        <div class="value mono">{{ unresolved }}</div>
         <div class="hint">未填报 {{ notApplied }} · 往轮落选 {{ pastUnmatched }}</div>
       </div>
     </div>
@@ -70,6 +75,18 @@
                 第 {{ row.matchedRoundNo }} 轮
               </el-tag>
               {{ row.finalLabName }} · {{ row.finalTutorName }}
+            </template>
+            <!-- 递补 / 待确认拟录取：学生端已显示，管理员端也必须能看到，否则会被误判为落榜 -->
+            <template v-else-if="row.pendingTutorName">
+              <el-tag v-if="row.pendingRoundNo" size="small" effect="plain" class="round-tag">
+                第 {{ row.pendingRoundNo }} 轮
+              </el-tag>
+              <span class="pending">
+                {{ row.pendingLabName }} · {{ row.pendingTutorName }}
+                <span class="tiny">
+                  （{{ Number(row.pendingStatus) === 2 ? `递补第 ${row.pendingRank ?? '—'} 位` : '待学生确认' }}）
+                </span>
+              </span>
             </template>
             <span v-else class="muted">—</span>
           </template>
@@ -302,10 +319,23 @@ const rules = {
 // 后端返回的 matched / appliedThisRound 是 0/1，跨轮录取的学生依然算「已录取」
 const submitted = computed(() => rows.value.filter((r) => Number(r.appliedThisRound) === 1).length)
 const matched = computed(() => rows.value.filter((r) => Number(r.matched) === 1).length)
+// 递补与待确认拟录取都还没有 final_tutor_id，既不是「已录取」也不是「未录取」
+const pendingRows = computed(() =>
+  rows.value.filter((r) => Number(r.matched) !== 1 && r.pendingStatus != null)
+)
+const pendingCount = computed(() => pendingRows.value.length)
+const unresolved = computed(() => rows.value.length - matched.value - pendingCount.value)
 // 完全没有志愿记录才算未填报；有志愿但未被录取的是「往轮落选」，不能混为一谈
 const notApplied = computed(() => rows.value.filter((r) => !r.applicationId).length)
 const pastUnmatched = computed(
-  () => rows.value.filter((r) => r.applicationId && Number(r.matched) !== 1 && Number(r.appliedThisRound) !== 1).length
+  () =>
+    rows.value.filter(
+      (r) =>
+        r.applicationId &&
+        Number(r.matched) !== 1 &&
+        r.pendingStatus == null &&
+        Number(r.appliedThisRound) !== 1
+    ).length
 )
 
 const filtered = computed(() => {
@@ -320,6 +350,10 @@ const filtered = computed(() => {
 
 function statusOf(row) {
   if (Number(row.matched) === 1) return { label: '已录取', type: 'success' }
+  // 在途结果优先于「已填报 / 往轮未录取」：学生端这些人在「我的 Offer」里
+  // 显示的是递补顺位或待确认，管理员端不能显示成落榜。
+  if (Number(row.pendingStatus) === 1) return { label: '待确认 Offer', type: 'warning' }
+  if (Number(row.pendingStatus) === 2) return { label: '递补中', type: 'warning' }
   if (Number(row.appliedThisRound) === 1) return { label: '已填报', type: 'primary' }
   if (row.applicationId) return { label: '往轮未录取', type: 'warning' }
   return { label: '未填报', type: 'info' }
@@ -517,6 +551,10 @@ onMounted(load)
 
 .round-tag {
   margin-right: 6px;
+}
+
+.pending {
+  color: var(--ink-2);
 }
 
 .dialog-tip {

@@ -100,6 +100,8 @@ export const api = {
   // 统一登录
   login: (payload) => http.post('/auth/login', payload),
   me: () => http.get('/auth/me'),
+  // 修改密码（三端共用）：新密码不得与原密码相同，强度由后端兜底校验
+  changePassword: (payload) => http.post('/auth/password', payload, { skipErrorToast: true }),
 
   // 公共元数据
   phase: () => http.get('/meta/phase'),

@@ -3,8 +3,10 @@ package com.hbsd.labselect.service;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.hbsd.labselect.common.BizException;
 import com.hbsd.labselect.common.JwtUtil;
+import com.hbsd.labselect.common.PasswordPolicy;
 import com.hbsd.labselect.common.UserContext;
 import com.hbsd.labselect.dto.LoginReq;
+import com.hbsd.labselect.dto.PasswordChangeReq;
 import com.hbsd.labselect.entity.Lab;
 import com.hbsd.labselect.entity.Tutor;
 import com.hbsd.labselect.entity.User;
@@ -12,8 +14,10 @@ import com.hbsd.labselect.mapper.LabMapper;
 import com.hbsd.labselect.mapper.TutorMapper;
 import com.hbsd.labselect.mapper.UserMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -50,6 +54,7 @@ public class AuthService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
     private final PhaseService phaseService;
+    private final JdbcTemplate jdbc;
 
     public Map<String, Object> login(LoginReq req) {
         User user = userMapper.selectOne(new QueryWrapper<User>().eq("username", req.username().trim()));
@@ -99,6 +104,49 @@ public class AuthService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("user", profileOf(user, tutor, lab));
         result.put("phase", phaseService.now());
+        return result;
+    }
+
+    /**
+     * 修改密码（学生 / 导师 / 管理员三端共用）。
+     *
+     * <p>校验顺序：原密码正确 → 新密码不等于原密码 → 密码强度达标。
+     * 新密码与原密码「相同」按 BCrypt 比对判断，而不是字符串比较——
+     * 用户可能只是把同一个密码换个大小写再输一遍，这类情况同样应被拒绝。</p>
+     *
+     * <p>改密成功后写入操作日志，便于管理员追溯；当前登录态（无状态 JWT）不强制失效，
+     * 前端会提示用户下次登录使用新密码。</p>
+     */
+    @Transactional
+    public Map<String, Object> changePassword(PasswordChangeReq req) {
+        Long userId = UserContext.get().id();
+        User user = userMapper.selectById(userId);
+        if (user == null) {
+            throw BizException.unauthorized();
+        }
+        if (!passwordEncoder.matches(req.oldPassword(), user.getPassword())) {
+            throw new BizException("原密码不正确");
+        }
+        String newPassword = req.newPassword();
+        if (passwordEncoder.matches(newPassword, user.getPassword()) || newPassword.equals(req.oldPassword())) {
+            throw new BizException("新密码不能与原密码相同");
+        }
+        PasswordPolicy.validate(newPassword, user.getUsername());
+
+        user.setPassword(passwordEncoder.encode(newPassword));
+        userMapper.updateById(user);
+
+        int strength = PasswordPolicy.strength(newPassword);
+        jdbc.update("""
+                INSERT INTO operation_logs (user_id, role, action, target_type, detail)
+                VALUES (?, ?, 'CHANGE_PASSWORD', 'USER', ?)
+                """, userId, user.getRole(), "修改登录密码（强度：" + PasswordPolicy.strengthLabel(strength) + "）");
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("username", user.getUsername());
+        result.put("strength", strength);
+        result.put("strengthLabel", PasswordPolicy.strengthLabel(strength));
+        result.put("message", "密码已修改，请使用新密码重新登录");
         return result;
     }
 

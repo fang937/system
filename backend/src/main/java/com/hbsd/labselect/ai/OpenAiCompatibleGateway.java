@@ -268,7 +268,9 @@ public class OpenAiCompatibleGateway implements AiGateway {
     @Override
     public Map<String, Object> recommend(Map<String, Object> input) {
         Map<String, Object> data = complete(
-                "依据技能匹配度、剩余名额、报考竞争度与 GPA 竞争力，对学生可选的导师做排序推荐。"
+                "依据简历（resume.text / resume.tags）与档案技能、剩余名额、报考竞争度与 GPA 竞争力，"
+                        + "评估学生与各导师的契合度并排序。契合度必须能追溯到简历或档案中的技能与经历，"
+                        + "不得仅凭导师方向空泛打分；matchScore 要体现简历证据的强弱。"
                         + "必须只使用输入中出现的导师，不得新增；理由要能追溯到资料。",
                 SCHEMA_RECOMMEND, input);
 

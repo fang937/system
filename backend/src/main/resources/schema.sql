@@ -141,6 +141,7 @@ CREATE TABLE IF NOT EXISTS interview_results (
   confirm_time     DATETIME     DEFAULT NULL,
   interviewer_id   BIGINT       DEFAULT NULL,
   interview_remark VARCHAR(255) DEFAULT NULL,
+  promoted         TINYINT      NOT NULL DEFAULT 0 COMMENT '1=由递补顺延录取',
   version          INT          NOT NULL DEFAULT 0,
   created_at       DATETIME     DEFAULT CURRENT_TIMESTAMP,
   updated_at       DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

@@ -62,12 +62,15 @@ public class AdminService {
     private final PasswordEncoder passwordEncoder;
     private final PhaseService phaseService;
     private final AdjustService adjustService;
+    private final OfferService offerService;
 
     public Map<String, Object> overview() {
         int round = phaseService.currentRound();
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("phase", phaseService.now());
         map.put("round", round);
+        // 拟录取 / 递补 / 淘汰 按全流程累计统计：名额与面试记录都是跨轮的，
+        // 只统计当前轮会出现「导师端显示递补 1、看板显示递补 0」这种前后矛盾。
         map.put("stats", jdbc.queryForMap("""
                 SELECT (SELECT COUNT(*) FROM users WHERE role = 'STUDENT' AND status = 1)         AS studentCount,
                        (SELECT COUNT(DISTINCT student_id) FROM applications)                       AS submittedCount,
@@ -78,14 +81,15 @@ public class AdminService {
                          WHERE round_no = ? AND final_tutor_id IS NOT NULL)                       AS roundMatchedCount,
                        (SELECT COALESCE(SUM(quota), 0) FROM tutors WHERE status = 1)               AS totalQuota,
                        (SELECT COALESCE(SUM(remaining_quota), 0) FROM tutors WHERE status = 1)     AS remainingQuota,
-                       (SELECT COUNT(*) FROM interview_results WHERE round_no = ? AND offer_status = 1) AS offerCount,
-                       (SELECT COUNT(*) FROM interview_results WHERE round_no = ? AND offer_status = 1
-                                                                 AND confirm_status = 1)           AS confirmedCount,
-                       (SELECT COUNT(*) FROM interview_results WHERE round_no = ? AND offer_status = 2) AS reserveCount,
-                       (SELECT COUNT(*) FROM interview_results WHERE round_no = ? AND offer_status = 3) AS rejectedCount,
+                       (SELECT COUNT(*) FROM interview_results
+                         WHERE offer_status = 1 AND confirm_status IN (0, 1))                      AS offerCount,
+                       (SELECT COUNT(*) FROM interview_results
+                         WHERE offer_status = 1 AND confirm_status = 1)                            AS confirmedCount,
+                       (SELECT COUNT(*) FROM interview_results WHERE offer_status = 2)             AS reserveCount,
+                       (SELECT COUNT(*) FROM interview_results WHERE offer_status = 3)             AS rejectedCount,
                        (SELECT COUNT(*) FROM tutors WHERE status = 1)                              AS tutorCount,
                        (SELECT COUNT(*) FROM labs WHERE status = 1)                                AS labCount
-                """, round, round, round, round, round, round));
+                """, round, round));
         map.put("labs", labProgress());
         map.put("recentMatches", jdbc.queryForList("""
                 SELECT u.name AS studentName, tu.name AS tutorName, l.name AS labName,
@@ -170,6 +174,8 @@ public class AdminService {
             phaseService.setCurrentRound(phase.getRoundNo());
         }
         refreshStatuses();
+        // 进入新一轮前先收口已结束轮次的递补（同 setRound）
+        offerService.reconcileClosedRounds();
     }
 
     /** 立即结束：把结束时间拉到当前，用于提前关闭阶段。 */
@@ -189,6 +195,8 @@ public class AdminService {
         phaseMapper.updateById(phase);
         syncBatch(phase, oldStart, oldEnd);
         refreshStatuses();
+        // 手动结束确认阶段等同于窗口到期：立即按顺位把剩余递补转正
+        offerService.reconcileClosedRounds();
     }
 
     /* ---------------- 补录批次与三段的时间联动 ---------------- */
@@ -280,6 +288,9 @@ public class AdminService {
         if (round == null || round < 1 || round > 3) {
             throw new BizException("轮次只能是 1~3");
         }
+        // 切轮前先收口上一轮的递补：窗口已关的空名额不再悬空，避免学生卡在
+        // 「递补」状态既不算录取、又被禁止参加下一轮填报。
+        offerService.reconcileClosedRounds();
         phaseService.setCurrentRound(round);
     }
 
@@ -637,6 +648,12 @@ public class AdminService {
      * <p>「志愿状态」不能只看当前轮次：第 1 轮录取的学生在第 2/3 轮没有志愿行，
      * 若按当前轮次左连 applications，就会被显示成「未填报」。这里取每个学生的
      * 「有效志愿行」——已录取优先，其次当前轮次，最后是最近一轮未录取志愿。</p>
+     *
+     * <p>「在途结果」单独取面试记录里尚未落定的那条：递补（offer_status=2）与待确认
+     * 拟录取（offer_status=1 且 confirm_status=0）。这两类学生还没有
+     * {@code applications.final_tutor_id}，只看志愿表会被显示成「未录取」，
+     * 而学生端的「我的 Offer」早就显示着递补顺位——两端对不上正是这个原因。
+     * 在途结果不限轮次：上一轮的递补在本轮依旧有效。</p>
      */
     public List<Map<String, Object>> students() {
         int round = phaseService.currentRound();
@@ -650,7 +667,10 @@ public class AdminService {
                        CASE WHEN a.final_tutor_id IS NOT NULL THEN 1 ELSE 0 END AS matched,
                        CASE WHEN a.final_tutor_id IS NOT NULL THEN a.round_no END AS matchedRoundNo,
                        CASE WHEN a.round_no = ? THEN 1 ELSE 0 END AS appliedThisRound,
-                       tu.name AS finalTutorName, l.name AS finalLabName
+                       tu.name AS finalTutorName, l.name AS finalLabName,
+                       pr.offer_status AS pendingStatus, pr.reserve_rank AS pendingRank,
+                       pr.round_no AS pendingRoundNo, pr.confirm_deadline AS pendingDeadline,
+                       ptu.name AS pendingTutorName, pl.name AS pendingLabName
                   FROM users u
                   LEFT JOIN student_profiles sp ON sp.user_id = u.id
                   LEFT JOIN applications a ON a.id = (
@@ -659,6 +679,15 @@ public class AdminService {
                          ORDER BY (a2.final_tutor_id IS NOT NULL) DESC,
                                   (a2.round_no = ?) DESC, a2.round_no DESC, a2.id DESC
                          LIMIT 1)
+                  LEFT JOIN interview_results pr ON pr.id = (
+                        SELECT r.id FROM interview_results r
+                         WHERE r.student_id = u.id
+                           AND (r.offer_status = 2 OR (r.offer_status = 1 AND r.confirm_status = 0))
+                         ORDER BY (r.offer_status = 1) DESC, r.round_no DESC, r.id DESC
+                         LIMIT 1)
+                  LEFT JOIN tutors pt ON pt.id = pr.tutor_id
+                  LEFT JOIN users ptu ON ptu.id = pt.user_id
+                  LEFT JOIN labs pl ON pl.id = pt.lab_id
                   LEFT JOIN tutors t ON t.id = a.final_tutor_id
                   LEFT JOIN users tu ON tu.id = t.user_id
                   LEFT JOIN labs l ON l.id = t.lab_id
@@ -859,12 +888,15 @@ public class AdminService {
      * <p>取每个学生「最后一次录取」的志愿行（一名学生最终只会有一条录取记录），
      * 面试成绩按 application_id + tutor_id 精确关联，避免同一位导师跨轮多次面试时
      * 产生重复行或取到别轮成绩；调剂方式也只认指向最终导师的那条调剂记录。</p>
+     *
+     * <p>录取方式多一类「递补录取」：由递补顺延而来的记录带 {@code promoted=1}，
+     * 不计入调剂，也不该被笼统地写成「双选录取」。</p>
      */
     public List<Map<String, Object>> results() {
         return jdbc.queryForList("""
                 SELECT u.name AS studentName, u.student_no AS studentNo, sp.major, sp.class_name AS className,
                        l.name AS labName, tu.name AS tutorName, t.title,
-                       a.round_no AS roundNo, r.score,
+                       a.round_no AS roundNo, r.score, COALESCE(r.promoted, 0) AS promoted,
                        (SELECT ar.adjust_type FROM adjust_records ar
                          WHERE ar.student_id = u.id AND ar.to_tutor_id = a.final_tutor_id
                          ORDER BY ar.id DESC LIMIT 1) AS adjustType
@@ -918,7 +950,7 @@ public class AdminService {
                 r.createCell(7).setCellValue(text(row.get("title")));
                 r.createCell(8).setCellValue("第 " + text(row.get("roundNo")) + " 轮");
                 r.createCell(9).setCellValue(text(row.get("score")));
-                r.createCell(10).setCellValue(adjustLabel(row.get("adjustType")));
+                r.createCell(10).setCellValue(admitLabel(row));
                 index++;
             }
             int[] widths = {6, 14, 10, 16, 14, 20, 10, 10, 10, 10, 16};
@@ -936,6 +968,21 @@ public class AdminService {
 
     private String text(Object value) {
         return value == null ? "" : String.valueOf(value);
+    }
+
+    /**
+     * 录取方式：调剂优先（调剂本身会覆盖递补来源），其次「递补录取」，最后才是双选录取。
+     */
+    private String admitLabel(Map<String, Object> row) {
+        Object adjustType = row.get("adjustType");
+        if (adjustType != null) {
+            return adjustLabel(adjustType);
+        }
+        Object promoted = row.get("promoted");
+        if (promoted instanceof Number n && n.intValue() == 1) {
+            return "递补录取";
+        }
+        return "双选录取";
     }
 
     private String adjustLabel(Object type) {

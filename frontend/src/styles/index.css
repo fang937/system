@@ -664,6 +664,33 @@ a {
   color: var(--label-2);
 }
 
+/* 未上传简历时的准入提示：占位说明 + 直达上传入口，替代匹配度列表 */
+.ai-gate {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--fill-2);
+}
+
+.ai-gate-icon {
+  font-size: 16px;
+  color: var(--label-3);
+}
+
+.ai-gate-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.ai-gate-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--label-1);
+}
+
 .ai-section-title {
   margin: 16px 0 8px;
   font-size: 12px;

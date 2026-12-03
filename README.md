@@ -203,6 +203,18 @@ docker compose down -v             # 连数据卷一起删，下次启动重新�
 - 宿主机 3306/8080/8089 被占用时，改 `.env` 里的三个端口即可。
 - 若本机已有 MySQL 占用 3306，可把 `MYSQL_PORT` 改成 3307（容器内仍是 3306，不影响后端连接）。
 
+### 生产部署（云服务器）
+
+`docker-compose.prod.yml` 是面向 **2 核 2G 云服务器**的版本：只对外暴露前端端口，MySQL 与后端不开放公网，JVM / MySQL 按 2G 内存调参，简历目录挂命名卷，`env_file` 让 AI / OCR 的 Key 真正进入容器。完整步骤（swap、串行构建、`DEMO_DATA` 注意事项、备份、HTTPS）见 **`docs/服务器部署.md`**。
+
+```bash
+cp .env.example .env && vi .env          # 改密码、JWT_SECRET，WEB_PORT=80
+export COMPOSE_PARALLEL_LIMIT=1
+docker compose -f docker-compose.prod.yml build backend
+docker compose -f docker-compose.prod.yml build frontend
+docker compose -f docker-compose.prod.yml up -d
+```
+
 ## 3. 演示账号
 
 密码统一 `123456`。登录时先选对应入口，再填账号密码。
@@ -275,6 +287,9 @@ docker compose down -v             # 连数据卷一起删，下次启动重新�
 | 演示数据不回流 | `demo.seed.completed` / `demo.testdata.version` 两个配置标记：首次写入后，重置或重启都不会把旧志愿/测试场景重新灌回 |
 | 名额防超卖 | `UPDATE tutors SET remaining_quota = remaining_quota - 1 WHERE id = ? AND remaining_quota > 0`，受影响行数必须为 1 |
 | 超时自动递补 | 定时任务每 30 秒扫描到期 `confirm_status=0` 的 Offer：置超时 → 释放名额 → 顺位最小递补转拟录取 → 发通知 |
+| 递补全流程可见 | 递补（`offer_status=2`）与待确认拟录取（`offer_status=1 且 confirm_status=0`）都还没有 `applications.final_tutor_id`，原先只有学生端能看到。现在管理员「学生名册」新增「待定」状态与递补导师/顺位，导师端「本室招生进度」「我的录取」「学生去向」的拟录取/递补计数改为**跨轮累计**，管理员看板同步改为全流程累计，三端口径一致 |
+| 递补兜底 | 递补只在名额占满时才有意义。确认阶段结束的轮次若仍有空名额，定时任务 / 切轮 / 立即结束阶段都会按顺位把递补转正（窗口已关则自动确认），并在录取名单标注「递补录取」；否则学生卡在「递补」既不算录取，又被拦在下一轮填报之外 |
+| 修改密码（三端） | `POST /api/auth/password`：原密码校验 → 新密码不得与原密码相同（BCrypt 比对）→ 强度校验（8~32 位、大写/小写/数字/符号至少 3 类、不含空格、不得等于账号）。前端在提交前实时显示强度条与逐条规则，后端同一套 `PasswordPolicy` 兜底 |
 | 单 Offer 自动确认 | 确认阶段内，只收到 1 个待确认 Offer 的学生由定时任务自动确认 |
 | 一人一轮一个 Offer | 确认时作废同轮其他 Offer 并释放名额、触发递补 |
 | 三级调剂 | `AdjustService`：按 `priority_score` 降序，先匹配填报过的实训室，再全院，最后人工；室内调剂每轮面试阶段即可执行，全院与人工兜底仅在统筹调剂阶段 |
@@ -282,7 +297,7 @@ docker compose down -v             # 连数据卷一起删，下次启动重新�
 | 双选时间轴 | `SelectionTimeline` 组件读 `/api/meta/phase`，管理端完整版（可改时间）、学生端与教师端紧凑版共用同一份阶段数据；顶栏常驻阶段条支持**多个阶段并行**，逐个显示剩余时间，**剩余不足 1 小时转红**（白底红字 + 警示图标），窄屏可横向滑动 |
 | 简历技能标签 | `ResumeTagService` 按 8 类词表从简历正文抽标签（长词优先、区间不重叠，兼容 `SpringBoot` 无空格写法），学生端「我的简历」与教师端初评共用，不依赖大模型 |
 | 分端登录 | `POST /api/auth/login` 携带 `portal`（`STUDENT` / `TUTOR` / `ADMIN`），与 `users.role` 不匹配返回 403；成功返回 `{token, user:{role, caps, labId, tutorId}, phase}` |
-| AI 能力 | 六类能力走 `AiGateway` 单一接入点，**支持多通道（多把 Key）**：某个通道额度耗尽自动切换下一个，全部耗尽时前端显示红色提示，管理端「全局看板 → AI 通道」可查看状态并手动切换；未配置 Key 时自动回落内置规则引擎（结构一致）。评分标准落在 `score_rubrics`，教师分身身份落在 `ai_personas`。学生端另有 **AI 优化简历**（需先上传 PDF / DOCX 简历；结构化草稿逐栏对照改写、一键应用、可编辑保存）与 **AI 面试辅导**（自我介绍 / 常见问题 / 岗位方向三环节出题、作答、评分反馈）；**未上传简历的学生，导师端 AI 初评同样不可用**（前端禁用 + 后端 400，手工打分不受影响）；导师可在「我的 AI 分身 → 学生咨询」查看学生与分身的会话，并以**真人老师**身份回复，消息明确标注 AI / 真人。详见 `docs/AI集成说明.md` |
+| AI 能力 | 六类能力走 `AiGateway` 单一接入点，**支持多通道（多把 Key）**：某个通道额度耗尽自动切换下一个，全部耗尽时前端显示红色提示，管理端「全局看板 → AI 通道」可查看状态并手动切换；未配置 Key 时自动回落内置规则引擎（结构一致）。评分标准落在 `score_rubrics`，教师分身身份落在 `ai_personas`。学生端另有 **AI 优化简历**（需先上传 PDF / DOCX 简历；结构化草稿逐栏对照改写、一键应用、可编辑保存）与 **AI 面试辅导**（自我介绍 / 常见问题 / 岗位方向三环节出题、作答、评分反馈）；**未上传简历的学生无法使用「AI 实训室推荐」**（不给契合度评分：前端隐藏入口并提示去上传，后端 400 兜底）。导师端 **AI 初评**同样要求简历已上传且正文可解析（前端禁用 + 后端 400，手工打分不受影响）；导师可在「我的 AI 分身 → 学生咨询」查看学生与分身的会话，并以**真人老师**身份回复，消息明确标注 AI / 真人。详见 `docs/AI集成说明.md` |
 | 简历存储 | 学生上传 PDF/DOC/DOCX（≤10MB），落盘 `backend/uploads/resumes`（已 gitignore），元数据存 `student_resumes`；下载走鉴权接口，导师仅能查看报考自己的学生。**AI 初评的前置条件是学生已上传简历且正文可解析**：无 `student_resumes` 记录返回 400；已上传但解析不出正文（空文件、扫描件未配 OCR）同样返回 400，不再按档案猜测。初评会先抽 PDF 文本层，扫描件走 **PP-StructureV3** 文档解析（`OCR_STRUCTURE_ENDPOINT`，返回结构化 Markdown），失败再降级普通 OCR；正文缓存在 `resume_texts`，重新上传即失效 |
 
 ## 6. 目录结构
@@ -326,6 +341,7 @@ system/
 
 ```
 POST /api/auth/login                      分端登录（portal：STUDENT / TUTOR / ADMIN）
+POST /api/auth/password                   修改密码（三端共用：原密码 + 强度校验，不得与原密码相同）
 GET  /api/meta/phase|tutors|labs          阶段与公开信息
 
 GET  /api/student/tutors|application|offers|result
